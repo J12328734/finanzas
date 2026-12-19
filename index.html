@@ -167,7 +167,7 @@ function ensureMonth(k) {
     ? {id: uid(), nombre: it.nombre, sub: it.sub.map(clone)}
     : {id: uid(), nombre: it.nombre, estimado: it.estimado, real: null};
   S.meses[k] = base
-    ? {ingresos: base.ingresos.map(i => ({...i, id: uid()})), fijos: base.fijos.map(clone), movs: []}
+    ? {ingresos: base.ingresos.map(i => ({...i, id: uid(), monto: 0})), fijos: base.fijos.map(clone), movs: []}
     : {ingresos: [], fijos: [], movs: []};
   save();
   return S.meses[k];
@@ -191,8 +191,18 @@ function totals(m) {
   const fijosProj = sum(m.fijos.map(itemProj));
   const diario = sum(m.movs.filter(x => x.tipo !== 'ingreso').map(x => x.monto));
   const gastos = fijosReal + diario;
-  return {ingresos, fijosReal, fijosEst, fijosProj, diario, gastos,
-    remanente: ingresos - gastos, proyectado: ingresos - fijosProj - diario};
+  // Lo único que pasa solo de un mes a otro: el remanente del último mes registrado antes de este.
+  // Se calcula al vuelo, así que corregir un mes viejo actualiza los siguientes.
+  const prevK = mesPrevio(m);
+  const anterior = prevK ? totals(S.meses[prevK]).remanente : 0;
+  const disponible = anterior + ingresos;
+  return {ingresos, anterior, prevK, disponible, fijosReal, fijosEst, fijosProj, diario, gastos,
+    remanente: disponible - gastos, proyectado: disponible - fijosProj - diario};
+}
+function mesPrevio(m) {
+  const keys = Object.keys(S.meses).sort();
+  const i = keys.findIndex(k => S.meses[k] === m);
+  return i > 0 ? keys[i - 1] : null;
 }
 
 /* ---------- Render ---------- */
@@ -212,7 +222,7 @@ function render() {
     v.innerHTML = `<div class="card empty">
       <p>Aún no hay datos para <b>${monthLabel(cur)}</b>.</p>
       <button class="btn primary" id="crear">Crear mes</button>
-      <p class="muted">${base ? `Se copiarán tus ingresos y gastos fijos de ${monthLabel(base)} (sin los valores reales).` : ''}</p></div>`;
+      <p class="muted">${base ? `Se copiarán tus ingresos y gastos fijos de ${monthLabel(base)} (ingresos en $0 y gastos fijos pendientes). El remanente del mes anterior se suma solo.` : ''}</p></div>`;
     $('#crear').onclick = () => { ensureMonth(cur); render(); };
     return;
   }
@@ -221,7 +231,7 @@ function render() {
 
 function viewInicio(v, m) {
   const t = totals(m);
-  const pct = t.ingresos ? Math.min(100, t.gastos / t.ingresos * 100) : 0;
+  const pct = t.disponible > 0 ? Math.min(100, t.gastos / t.disponible * 100) : (t.gastos > 0 ? 100 : 0);
   const pend = m.fijos.filter(isPending).length;
   const vacio = !m.ingresos.length && !m.fijos.length && !m.movs.length && Object.keys(S.meses).length === 1;
   v.innerHTML = (vacio ? `
@@ -235,10 +245,11 @@ function viewInicio(v, m) {
     <h2>Así vamos en ${monthLabel(monthOf(todayISO())).replace(' de ', ' ')}</h2>
     <div class="sub">Remanente</div>
     <div class="big ${t.remanente < 0 ? 'neg' : ''}">${fmt(t.remanente)}</div>
-    <div class="sub">Has gastado ${fmt(t.gastos)} de ${fmt(t.ingresos)} (${pct.toFixed(1)}%)</div>
+    <div class="sub">Has gastado ${fmt(t.gastos)} de ${fmt(t.disponible)} (${pct.toFixed(1)}%)</div>
     <div class="meter"><i style="width:${pct}%"></i></div>
     <div style="margin-top:10px">
-      <div class="kv"><span>Ingresos</span><span>${fmt(t.ingresos)}</span></div>
+      <div class="kv"><span>Remanente mes anterior</span><span class="${t.anterior < 0 ? 'neg' : ''}">${fmt(t.anterior)}</span></div>
+      <div class="kv"><span>Ingresos del mes</span><span>${fmt(t.ingresos)}</span></div>
       <div class="kv"><span>Gastos fijos pagados</span><span>${fmt(t.fijosReal)}</span></div>
       <div class="kv"><span>Gastos variables (día a día)</span><span>${fmt(t.diario)}</span></div>
       <div class="kv"><span>Remanente proyectado${pend ? ` <small>(${pend} pendiente${pend > 1 ? 's' : ''})</small>` : ''}</span><span class="${t.proyectado < 0 ? 'neg' : ''}">${fmt(t.proyectado)}</span></div>
@@ -247,16 +258,18 @@ function viewInicio(v, m) {
 
   <div class="card">
     <h2>Ingresos</h2>
-    <div id="ingList">${m.ingresos.map(i => `
+    <div id="ingList">
+      <div class="row" style="cursor:default"><div class="name">Remanente mes anterior<small>${t.prevK ? `Lo que quedó de ${monthLabel(t.prevK)}` : 'Este es tu primer mes'}</small></div><div class="amt ${t.anterior < 0 ? 'neg' : ''}">${fmt(t.anterior)}</div></div>
+      ${m.ingresos.map(i => `
       <div class="row" data-ing="${i.id}"><div class="name">${esc(i.nombre)}</div><div class="amt">${fmt(i.monto)}</div></div>`).join('')}
       ${m.movs.filter(x => x.tipo === 'ingreso').length ? `<div class="row" style="cursor:default"><div class="name">Ingresos extra registrados<small>en Día a día</small></div><div class="amt">${fmt(sum(m.movs.filter(x => x.tipo === 'ingreso').map(x => x.monto)))}</div></div>` : ''}
-      <div class="row" style="cursor:default"><div class="name"><b>Total</b></div><div class="amt">${fmt(t.ingresos)}</div></div>
+      <div class="row" style="cursor:default"><div class="name"><b>Total</b></div><div class="amt ${t.disponible < 0 ? 'neg' : ''}">${fmt(t.disponible)}</div></div>
     </div>
     <button class="btn link" id="addIng">+ Agregar ingreso</button>
   </div>
 
   <div class="card">
-    <h2>¿En qué se va el ingreso?</h2>
+    <h2>¿En qué se va tu dinero?</h2>
     ${donut(t)}
   </div>
 
@@ -345,7 +358,7 @@ function serieMeses() {
   const hoy = monthOf(todayISO());
   return Object.keys(S.meses).filter(k => k <= hoy).sort().slice(-12).map(k => {
     const t = totals(S.meses[k]);
-    return {k, ing: t.ingresos, fij: t.fijosReal, vari: t.diario, rem: t.remanente};
+    return {k, ant: t.anterior, ing: t.ingresos, fij: t.fijosReal, vari: t.diario, rem: t.remanente};
   });
 }
 
@@ -380,6 +393,7 @@ function mesAMes() {
   const lbl = monthLabel(s.k);
   const detalle = `
     <div class="muted" style="margin:6px 0 2px">${lbl.charAt(0).toUpperCase() + lbl.slice(1)}${s.k === hoy ? ' (en curso)' : ''} · toca un mes para ver su detalle</div>
+    <div class="kv"><span>Remanente mes anterior</span><span class="${s.ant < 0 ? 'neg' : ''}">${fmt(s.ant)}</span></div>
     <div class="kv"><span>Ingresos</span><span>${fmt(s.ing)}</span></div>
     <div class="kv"><span>Gastos fijos</span><span>${fmt(s.fij)}</span></div>
     <div class="kv"><span>Gastos variables</span><span>${fmt(s.vari)}</span></div>
@@ -551,7 +565,7 @@ function csvMes(k) {
   L.push([q('Mes'), q(monthLabel(k))].join(';'), '');
   L.push(q('RESUMEN'));
   m.ingresos.forEach(i => L.push([q(i.nombre), n(i.monto)].join(';')));
-  L.push([q('Total ingresos'), n(t.ingresos)].join(';'), [q('Gastos'), n(t.gastos)].join(';'), [q('Remanente'), n(t.remanente)].join(';'), '');
+  L.push([q('Ingresos del mes'), n(t.ingresos)].join(';'), [q('Remanente mes anterior'), n(t.anterior)].join(';'), [q('Total'), n(t.disponible)].join(';'), [q('Gastos'), n(t.gastos)].join(';'), [q('Remanente'), n(t.remanente)].join(';'), '');
   L.push(q('GASTOS FIJOS'), [q('Categoria'), q('Grupo'), q('Gasto Estimado'), q('Gasto Real')].join(';'));
   m.fijos.forEach(f => f.sub
     ? (L.push([q(f.nombre), q(''), n(itemEst(f)), n(itemReal(f))].join(';')), f.sub.forEach(s => L.push([q(s.nombre), q(f.nombre), n(s.estimado), n(s.real)].join(';'))))
